@@ -1,0 +1,22 @@
+# secrets and keys
+.env
+.env.*
+!.env.example
+config/api_keys.json
+config/api_keys.json.*
+# runtime state, outputs and weights (never in git)
+data/
+artifacts/
+models/
+comfy-run/
+acceptance-output/
+acceptance-output-final/
+# local backups and scratch requests
+*.bak.*
+*.pre-*
+vreq.json
+text.json
+vision.json
+# python
+__pycache__/
+*.pyc

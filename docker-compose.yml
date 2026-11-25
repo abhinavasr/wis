@@ -1,0 +1,230 @@
+# Wallpaper Image Service.
+#
+# Self-contained: its own network, its own volumes, its own ports. It does not
+# touch any other container on this host. `restart: unless-stopped` brings it
+# back on boot and after a crash, and `docker compose stop` takes it down
+# cleanly at any time.
+#
+# The Cloudflare tunnel runs as part of this stack, so it starts, stops and
+# restarts with everything else. Nothing is exposed on a public interface.
+
+name: wis
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    image: wis-api:latest
+    container_name: wis-api
+    restart: unless-stopped
+    # Run as the host user so bind-mounted artifacts stay owned by you and both
+    # containers can write the same shared volumes.
+    user: "${WIS_UID:-1000}:${WIS_GID:-1000}"
+    env_file: [.env]
+    environment:
+      WIS_DB_PATH: /data/wis.db
+      WIS_ARTIFACT_DIR: /artifacts
+      WIS_UPLOAD_DIR: /artifacts/uploads
+      WIS_API_KEYS: /config/api_keys.json
+      WIS_SPEC_PATH: /app/docs/spec.md
+    volumes:
+      - ./data:/data
+      - ./artifacts:/artifacts
+      - ./config:/config:ro
+    extra_hosts:
+      # The optional section-9 endpoints are served by the host's Ollama.
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Loopback only: the tunnel is the sole way in from outside.
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8090/healthz',timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    depends_on:
+      - worker
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: wis-worker:latest
+    container_name: wis-worker
+    restart: unless-stopped
+    user: "${WIS_UID:-1000}:${WIS_GID:-1000}"
+    env_file: [.env]
+    environment:
+      WIS_DB_PATH: /data/wis.db
+      WIS_ARTIFACT_DIR: /artifacts
+      WIS_MODEL_DIR: /models
+      HF_HOME: /models/hf
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      # uid 1000 has no home inside the image; point every cache at the volume.
+      HOME: /models
+      XDG_CACHE_HOME: /models/cache
+      # Reach the host's Ollama for the optional section-9 endpoints.
+      WIS_OLLAMA_URL: ${WIS_OLLAMA_URL:-http://host.docker.internal:11434}
+      # The ComfyUI backend, on this stack's own network. Models whose registry
+      # entry sets `engine: comfy` are generated there instead of in-process;
+      # everything after generation (matting, alpha gates, upscale, retries) is
+      # the same code either way.
+      WIS_COMFY_URL: ${WIS_COMFY_URL:-http://comfy:8188}
+    volumes:
+      - ./data:/data
+      - ./artifacts:/artifacts
+      - ./models:/models
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    # Diffusers uses shared memory for dataloader-style tensor passing.
+    shm_size: "2gb"
+    # Bound the worker, and deny it swap.
+    #
+    # Loading any FLUX.2 build parks both heavy components in host RAM before
+    # enable_model_cpu_offload hooks them -- measured 2026-09-04, that peak is
+    # 31.9 GiB for flux-2-dev (4-bit: 17 GB transformer + 15 GB text encoder)
+    # and 34.9 GiB for flux-2-klein-9b (bf16: 17 + 16). It is a property of the
+    # models, not of the load order, so it cannot be staged away while
+    # model_offload is the placement strategy.
+    #
+    # Unbounded, that peak lands on a 62 GB box that is also holding ~30 GB of
+    # page cache for the same weights, and the kernel swaps to cover it: one
+    # dev job on 2026-09-04 took the box from 3 GB to 21 GB of swap and ran in
+    # 292s instead of its usual ~190s, because it was thrashing rather than
+    # generating. Everything else on the host slows down with it.
+    #
+    # 44g leaves ~18 GB for the host and the unrelated containers, and clears
+    # the 34.9 GiB peak with room for the page cache the loader needs.
+    # memswap_limit set equal to mem_limit disables swap for this container
+    # specifically: at the limit the kernel reclaims this cgroup's page cache,
+    # and only if that is not enough does the worker die and restart. A restart
+    # costs one failed job; swapping costs the whole box.
+    mem_limit: 44g
+    memswap_limit: 44g
+
+  # The ComfyUI generation backend.
+  #
+  # Nothing is installed here: the existing Pinokio ComfyUI is mounted and run
+  # with its own interpreter (see Dockerfile.comfy). The app tree is read-only,
+  # so `docker compose down` on this stack leaves that installation exactly as
+  # it was, and the ~445 GB models/ directory is shared rather than copied.
+  #
+  # ComfyUI's own writable directories are redirected into ./comfy-run so the
+  # Pinokio tree never receives output, temp or user files from this stack.
+  # --database-url is separate from --user-directory and is not covered by it:
+  # without it ComfyUI still opens its sqlite lock under the read-only app tree
+  # and logs a database init failure on every start.
+  comfy:
+    build:
+      context: .
+      dockerfile: Dockerfile.comfy
+    image: wis-comfy:latest
+    container_name: wis-comfy
+    restart: unless-stopped
+    user: "${WIS_UID:-1000}:${WIS_GID:-1000}"
+    working_dir: ${WIS_COMFY_APP:-/home/abhinava/pinokio/api/comfy.git/app}
+    environment:
+      # uid 1000 has no home inside this image, and the app tree is read-only,
+      # so every library that caches to $HOME or to a relative path must be
+      # pointed at the one writable volume. Without this, Triton tries to build
+      # its cache at /.triton and the text encoder dies with EACCES mid-graph.
+      HOME: /comfy-run
+      XDG_CACHE_HOME: /comfy-run/cache
+      TRITON_CACHE_DIR: /comfy-run/cache/triton
+      TORCHINDUCTOR_CACHE_DIR: /comfy-run/cache/inductor
+      # Triton JIT-compiles the fp8 kernels this graph uses and needs a C
+      # compiler to do it. Rather than add an apt layer, point it at the one
+      # already inside the mounted Pinokio tree -- the same miniforge that
+      # provides the interpreter ships gcc and its sysroot.
+      CC: ${WIS_COMFY_ROOT:-/home/abhinava/pinokio}/bin/miniforge/bin/gcc
+      PATH: ${WIS_COMFY_ROOT:-/home/abhinava/pinokio}/bin/miniforge/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    command: >
+      ./env/bin/python main.py
+      --listen 0.0.0.0 --port 8188
+      --disable-all-custom-nodes
+      --whitelist-custom-nodes ComfyUI-Viggle-Remake
+      --disable-cuda-malloc
+      --output-directory /comfy-run/output
+      --input-directory /comfy-run/input
+      --temp-directory /comfy-run/temp
+      --user-directory /comfy-run/user
+      --database-url sqlite:////comfy-run/user/comfyui.db
+    volumes:
+      # The whole Pinokio root, not just the app directory, and at the same path
+      # inside as out. ComfyUI's `env/bin/python` is a symlink to
+      # pinokio/bin/miniforge/bin/python3.10, so mounting only the app subtree
+      # gives a container whose interpreter is a dangling link -- which fails as
+      # "No such file or directory" on a path that plainly exists. Identical
+      # paths also keep the venv's recorded sys.prefix valid.
+      - ${WIS_COMFY_ROOT:-/home/abhinava/pinokio}:${WIS_COMFY_ROOT:-/home/abhinava/pinokio}:ro
+      - ./comfy-run:/comfy-run
+    ports:
+      # Loopback only, like the API. Nothing about ComfyUI is exposed publicly:
+      # it has no auth of its own and must not be reachable through the tunnel.
+      - "127.0.0.1:8188:8188"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    shm_size: "2gb"
+    # ComfyUI streams weights from mmap'd files and offloads on its own, so it
+    # is far better behaved than the diffusers path -- but it shares the box
+    # with the worker, and nothing else here is unbounded either.
+    # 32g was not enough for video: MiniMax H3 is a 20 GB transformer plus a
+    # 15 GB text encoder, and the container was OOM-killed by its own cgroup
+    # mid-load -- the worker saw it as `httpx.ConnectError: Connection refused`
+    # with no clue in ComfyUI's own log, because the restart took the log with
+    # it. The host has 62 GB and the unified GPU queue runs one job at a time,
+    # so the worker's 44g and this are never both at peak.
+    mem_limit: 48g
+    memswap_limit: 48g
+    healthcheck:
+      # bash, not CMD-SHELL: this image's /bin/sh is dash, which has no
+      # /dev/tcp, and the image carries no curl or python to probe with.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8188"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # The public entrypoint. Runs on the host network so the origin the Cloudflare
+  # dashboard points at -- http://localhost:8090 -- resolves to the API's published
+  # port. Cloudflare terminates TLS at the edge; no inbound port is opened here.
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: wis-tunnel
+    restart: unless-stopped
+    network_mode: host
+    # --protocol http2, not the default quic. On this network the QUIC transport
+    # does not stay up: 1077 of the 1258 disconnects logged on 2026-09-04 were
+    # "failed to dial to edge with quic: timeout: no recent network activity"
+    # and its relatives, in bursts that line up with the hours the worker is
+    # generating. UDP to the edge is what breaks; http2 carries the tunnel over
+    # TCP, which survives both a congested uplink and a cloudflared process that
+    # loses the CPU for a few seconds mid-job. It is slightly slower per request
+    # and that is a trade worth making for an endpoint a product depends on.
+    #
+    # --edge-ip-version auto lets it fall back across the edge address families
+    # rather than retrying one that is not answering.
+    command: >
+      tunnel --no-autoupdate --metrics 127.0.0.1:20241
+      --protocol http2 --edge-ip-version auto
+      --retries 10 --grace-period 30s
+      run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - api

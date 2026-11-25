@@ -1,0 +1,31 @@
+# ComfyUI as a WIS backend.
+#
+# This image deliberately contains no Python and no ComfyUI. Both are bind-mounted
+# from the existing Pinokio install at run time:
+#
+#   * the app tree (~/pinokio/api/comfy.git/app) is mounted read-only, so the
+#     stack cannot damage an installation the user manages elsewhere, and
+#   * `env/bin/python` from that tree is what actually runs -- it is a
+#     self-contained interpreter with torch 2.13.0+cu130 already resolved
+#     against this box's driver, so there is nothing to reinstall and no second
+#     multi-gigabyte torch in the image.
+#
+# The payoff is the model library: ComfyUI's models/ directory is ~445 GB that
+# WIS would otherwise have to duplicate. Mounting it means both engines draw on
+# one set of weights.
+#
+# All this layer adds is the handful of shared objects torch and Pillow expect
+# and the CUDA runtime, which the nvidia container runtime pairs with the host
+# driver.
+FROM nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+    DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 libgomp1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Overridden by the compose command; kept so the image is runnable on its own.
+WORKDIR /opt/comfyui
+CMD ["./env/bin/python", "main.py", "--listen", "0.0.0.0", "--port", "8188"]

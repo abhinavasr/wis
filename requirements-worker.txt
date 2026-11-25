@@ -1,0 +1,24 @@
+# FLUX.2-dev is a 32B transformer with a 24B Mistral3 text encoder, so it runs
+# from the official bitsandbytes 4-bit build, streamed onto the 24 GB card.
+#
+# Only the packages whose behaviour this service depends on are pinned:
+#   diffusers 0.39 is the newest release that still pairs with transformers 4.x
+#   (0.40 requires huggingface-hub >= 1.23, which transformers 4.x forbids), and
+#   it is new enough to carry Flux2Pipeline. transformers stays on 4.x because
+#   BiRefNet's remote code targets that API. Everything else is left to pip.
+diffusers==0.39.0
+transformers==4.57.1
+accelerate==1.14.0
+bitsandbytes==0.50.2
+huggingface-hub>=0.34,<1.0
+spandrel==0.4.1
+numpy==2.2.1
+hf-transfer
+sentencepiece
+protobuf
+pillow
+httpx
+einops
+peft
+timm
+kornia

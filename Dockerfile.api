@@ -1,0 +1,23 @@
+# API process: HTTP only, no CUDA, no torch. Small and fast to restart.
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+RUN useradd --create-home --uid 10001 wis
+
+WORKDIR /app
+
+COPY requirements-api.txt /app/
+RUN pip install --no-cache-dir -r requirements-api.txt
+
+COPY wis_common /app/wis_common
+COPY api /app/api
+COPY docs /app/docs
+COPY scripts /app/scripts
+
+USER wis
+
+EXPOSE 8090
+CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8090", \
+     "--proxy-headers", "--forwarded-allow-ips", "*", \
+     "--timeout-keep-alive", "75", "--no-access-log"]
