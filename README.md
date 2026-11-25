@@ -1,5 +1,8 @@
 # Wallpaper Image Service (WIS)
 
+> **Setting it up on a new machine?** Start with [docs/SETUP.md](docs/SETUP.md): every dependency
+> (GPU, driver, Docker, ComfyUI, Ollama, model weights with download script, keys) in the order to install it.
+
 Self-hosted image generation for the Daily Live Wallpapers pipeline. Implements the WIS v1
 HTTP contract: async image jobs, genuine RGBA transparency with server-side alpha
 validation and internal retry, and exact output dimensions.
@@ -94,7 +97,7 @@ Without that, a job generated on ComfyUI dies in BiRefNet during its own cut-out
 ## Running it
 
 ```bash
-cd /home/abhinava/wis
+cd wis
 
 docker compose up -d          # start (also starts on boot: restart: unless-stopped)
 docker compose stop           # stop, keeping data
@@ -108,7 +111,8 @@ Only `127.0.0.1:8090` is published. Nothing listens on a public interface.
 
 ### First run
 
-Weights are **not** bundled. Download them once (~34 GB for FLUX.2-dev):
+Weights are **not** bundled. The full list, including the ComfyUI and Ollama models, is in
+[docs/SETUP.md §4](docs/SETUP.md#4-model-weights). The diffusers models download with:
 
 ```bash
 docker compose run --rm --no-deps worker python /app/scripts/pull_models.py flux-2-dev
