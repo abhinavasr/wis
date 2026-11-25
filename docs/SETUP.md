@@ -38,7 +38,7 @@ models.
 | Docker Engine | 24+ (tested 29.10) | runs the stack | `docker --version` |
 | Docker Compose v2 | tested 5.8 | `docker compose …` | `docker compose version` |
 | NVIDIA Container Toolkit | current | gives containers the GPU | `docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi` |
-| Ollama | 0.12+ on the host, port 11434 | text, vision, prompt-condense and content-check models | `curl localhost:11434/api/tags` |
+| Ollama | recent, on the host, port 11434 (tested 0.33.3; qwen3.8 needs a current build) | text, vision, prompt-condense and content-check models | `curl localhost:11434/api/tags` |
 | ComfyUI | **v0.46.2 or newer**, with its own Python env | video models and some picture models (§3) | `git -C <comfy> describe --tags` |
 | git, curl, Python 3.10+ | any | cloning, model download, key management | |
 | Hugging Face account | read token | gated FLUX repos (§4) | |
