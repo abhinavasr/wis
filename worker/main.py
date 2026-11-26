@@ -115,6 +115,15 @@ def heartbeat_loop() -> None:
 # --------------------------------------------------------------------------
 # Job claiming
 # --------------------------------------------------------------------------
+# Group by model (2026-11-26): Story Studio queues two candidates per shot, one FLUX.2 klein
+# and one Qwen-Image, so the queue alternated models and the card swapped weights between
+# almost every picture (11 shots took ~10 min for ~4-5 min of drawing). Among queued jobs of
+# the head job's priority, one for the model the last job used goes first -- unless the head
+# has waited GROUP_MAX_WAIT_S, so nothing is passed over for long.
+GROUP_MAX_WAIT_S = float(os.environ.get("WIS_GROUP_MAX_WAIT_S", "240"))
+_last_model: dict = {"id": None}
+
+
 def claim_job():
     """Atomically take the highest-priority queued job this worker may run."""
     conn = db.connect()
@@ -153,6 +162,20 @@ def claim_job():
             conn.execute("COMMIT")
             return None
 
+        warm = _last_model["id"]
+        if warm and row["model"] != warm and \
+                now_epoch() - float(row["created_at"] or 0) < GROUP_MAX_WAIT_S:
+            same = conn.execute(
+                "SELECT * FROM jobs WHERE status='queued' AND model=? AND priority=? "
+                "  AND COALESCE(json_extract(request_json, '$.kind'), '') <> 'llm' "
+                "ORDER BY created_at ASC LIMIT 1",
+                (warm, row["priority"]),
+            ).fetchone()
+            if same is not None:
+                log.info("grouping by model: %s (%s, already loaded) before %s (%s)",
+                         same["id"], warm, row["id"], row["model"])
+                row = same
+
         # Per-key concurrency (spec 3.4): leave the job queued if this key is busy.
         busy = conn.execute(
             "SELECT COUNT(*) AS n FROM jobs WHERE key_id=? AND status='running'",
@@ -169,6 +192,7 @@ def claim_job():
             (now, now + cfg.MAX_JOB_SECONDS, row["id"]),
         )
         conn.execute("COMMIT")
+        _last_model["id"] = row["model"]
     except Exception:
         conn.execute("ROLLBACK")
         raise
