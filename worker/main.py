@@ -469,13 +469,9 @@ def execute(row) -> None:
             requeue_yielded(job_id)
             log.info("video job %s stood down for higher-priority work", job_id)
         except JobTimeout:
-            # Stop ComfyUI too: left alone it kept running the abandoned graph and the
-            # next job waited behind it. Report it as a timeout, not a blank error.
-            try:
-                from worker import comfy as _comfy
-                _comfy.ComfyClient().interrupt()
-            except Exception:
-                log.warning("could not interrupt ComfyUI after a timeout", exc_info=True)
+            # ComfyClient.wait already stopped this job's own prompt on the way out
+            # (targeted, so Khaing's direct ComfyUI runs are never hit). Report it as a
+            # timeout, not a blank internal error.
             budget = int(_job_budget(request))
             finish(job_id, "failed", error={
                 "code": "timeout", "retryable": True,

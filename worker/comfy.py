@@ -186,7 +186,7 @@ class ComfyClient:
             # keeps running it and keeps the card. On 2026-11-24 a cancelled video
             # went on filling 22 GB for three more minutes while this worker had
             # already handed the GPU to a lease holder, whose LLM then died of OOM.
-            self.interrupt()
+            self.interrupt(prompt_id)
             self.wait_idle(60)
             raise
 
@@ -315,8 +315,12 @@ class ComfyClient:
         r.raise_for_status()
         return r.content
 
-    def interrupt(self) -> None:
-        """Stop whatever ComfyUI is executing right now.
+    def interrupt(self, prompt_id: str | None = None) -> None:
+        """Stop whatever ComfyUI is executing right now -- or, given `prompt_id`, only
+        that prompt: ComfyUI ignores a targeted interrupt when something else is
+        running, and the prompt is also dropped if it is still waiting in ComfyUI's
+        queue. Targeted is the safe default: Khaing's InfiniteTalk workflow runs in
+        this same ComfyUI directly, and a blind interrupt would kill her render.
 
         The client-side `wait` timeout only stops US waiting: ComfyUI carries on
         running the graph and keeps the card, so a job this service has already
@@ -325,7 +329,13 @@ class ComfyClient:
         graph must interrupt it too.
         """
         try:
-            httpx.post(f"{self.base}/interrupt", timeout=_HTTP_TIMEOUT)
+            if prompt_id:
+                httpx.post(f"{self.base}/queue", json={"delete": [prompt_id]},
+                           timeout=_HTTP_TIMEOUT)
+                httpx.post(f"{self.base}/interrupt", json={"prompt_id": prompt_id},
+                           timeout=_HTTP_TIMEOUT)
+            else:
+                httpx.post(f"{self.base}/interrupt", timeout=_HTTP_TIMEOUT)
         except Exception:
             log.warning("could not interrupt ComfyUI", exc_info=True)
 
