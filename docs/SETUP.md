@@ -87,6 +87,10 @@ What that install must have:
 - **ComfyUI v0.46.2 or newer.** MiniMax H3, Wan Animate 2, InfiniteTalk and Qwen-Image 2.1 use
   ComfyUI's **built-in** nodes from that release. WIS starts ComfyUI with
   `--disable-all-custom-nodes`, so no other custom node pack is needed or loaded.
+- **`WIS-InfiniteTalk-Together`** (this repository, `comfy_nodes/`): two-person InfiniteTalk with both
+  speakers' tracks on one timeline (`speaker_mode: "together"` on `/v1/videos`). Copy the folder into
+  ComfyUI's `custom_nodes/` and whitelist it (as above). Without it, `together` jobs fail; the default
+  `sequence` mode needs nothing extra.
 - **One custom node: `ComfyUI-Viggle-Remake`** (for `viggle-remake-swap` / `-edit` only). It is
   the only one allow-listed (`--whitelist-custom-nodes`). `scripts/fetch_comfy_models.sh … viggle`
   puts it in `custom_nodes/` for you, from <https://huggingface.co/Viggle/Viggle-Remake/tree/main/comfyui>.
@@ -114,7 +118,7 @@ Run ComfyUI yourself (any install method, v0.46.2+) with the same flags WIS uses
 
 ```bash
 python main.py --listen 0.0.0.0 --port 8188 --disable-all-custom-nodes \
-  --whitelist-custom-nodes ComfyUI-Viggle-Remake --disable-cuda-malloc
+  --whitelist-custom-nodes ComfyUI-Viggle-Remake WIS-InfiniteTalk-Together --disable-cuda-malloc
 ```
 
 Then, in `.env`, set `WIS_COMFY_URL=http://host.docker.internal:8188`, and start the stack
