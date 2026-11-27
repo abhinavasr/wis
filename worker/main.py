@@ -189,7 +189,7 @@ def claim_job():
         conn.execute(
             "UPDATE jobs SET status='running', started_at=?, progress=1, "
             "lease_until=? WHERE id=?",
-            (now, now + cfg.MAX_JOB_SECONDS, row["id"]),
+            (now, now + _job_budget(db.jloads(row["request_json"], {})), row["id"]),
         )
         conn.execute("COMMIT")
         _last_model["id"] = row["model"]
@@ -388,10 +388,22 @@ def build_message(result: dict, satisfied: bool) -> str:
 # --------------------------------------------------------------------------
 # Execution
 # --------------------------------------------------------------------------
+def _job_budget(request: dict) -> float:
+    if request.get("kind") == "video":
+        try:
+            from worker import video as _video
+            return _video.time_budget(request)
+        except Exception:
+            log.warning("could not size the video time budget", exc_info=True)
+    return float(cfg.MAX_JOB_SECONDS)
+
+
 def execute(row) -> None:
     job_id = row["id"]
     request = db.jloads(row["request_json"], {})
-    deadline = time.time() + cfg.MAX_JOB_SECONDS
+    # A long talking clip gets the budget its length needs (worker.video.time_budget);
+    # everything else keeps the flat cap.
+    deadline = time.time() + _job_budget(request)
     conn = db.connect()
     last_write = [0.0]
 
@@ -456,6 +468,19 @@ def execute(row) -> None:
                 log.warning("could not interrupt ComfyUI while yielding", exc_info=True)
             requeue_yielded(job_id)
             log.info("video job %s stood down for higher-priority work", job_id)
+        except JobTimeout:
+            # Stop ComfyUI too: left alone it kept running the abandoned graph and the
+            # next job waited behind it. Report it as a timeout, not a blank error.
+            try:
+                from worker import comfy as _comfy
+                _comfy.ComfyClient().interrupt()
+            except Exception:
+                log.warning("could not interrupt ComfyUI after a timeout", exc_info=True)
+            budget = int(_job_budget(request))
+            finish(job_id, "failed", error={
+                "code": "timeout", "retryable": True,
+                "message": f"video job exceeded its {budget}s time budget"})
+            log.warning("video job %s timed out after %ss", job_id, budget)
         except Exception as exc:
             log.exception("video job %s failed", job_id)
             if looks_like_vram_exhaustion(exc):

@@ -43,6 +43,27 @@ def snap_length(frames: int) -> int:
     return FRAME_BASE + steps * FRAME_GRID
 
 
+def time_budget(request: dict) -> float:
+    """Wall-clock seconds a video job may take. Talking clips (InfiniteTalk, S2V) take
+    time linear in their length, so a fixed 900 s cap killed a 41 s two-person shot
+    that was progressing normally (2026-11-27). The worker's job deadline and the
+    ComfyUI wait both use this one number, so the two can never disagree again."""
+    budget = float(cfg.MAX_JOB_SECONDS)
+    try:
+        graph_name = (MODELS[request["model"]].get("comfy") or {}).get("graph")
+        seconds = float(request.get("seconds") or 0)
+    except Exception:
+        return budget
+    if graph_name == "wan_s2v" and seconds:
+        # Generous per-chunk budget + load time.
+        budget = max(budget, 300 + 240 * workflows.s2v_plan(seconds)[1])
+    elif graph_name == "infinitetalk" and seconds:
+        fps = float(MODELS[request["model"]].get("fixed_fps") or 25.0)
+        length = max(5, int(seconds * fps))
+        budget = max(budget, 300 + 180 * workflows.infinitetalk_chunks(length))
+    return budget
+
+
 def run_video_job(request: dict, progress) -> dict:
     """Generate one clip. Returns {"video": bytes, "content_type", "length", "fps"}."""
     model_id = request["model"]
@@ -181,13 +202,7 @@ def run_video_job(request: dict, progress) -> dict:
     def on_progress(fraction: float) -> None:
         progress(12 + int(fraction * 78))
 
-    timeout = cfg.MAX_JOB_SECONDS
-    if s2v:
-        # Time is linear in 5 s chunks; a fixed 900 s cap would kill a long clip
-        # that is progressing normally. Generous per-chunk budget + load time.
-        timeout = max(timeout, 300 + 240 * s2v_chunks)
-    if talk:
-        timeout = max(timeout, 300 + 180 * workflows.infinitetalk_chunks(length))
+    timeout = time_budget(request)
     entry = client.wait(prompt_id, timeout=timeout, on_progress=on_progress)
 
     videos = client.video_outputs(entry)
