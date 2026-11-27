@@ -994,7 +994,8 @@ def build_infinitetalk(spec: dict, prompt: str, width: int, height: int, steps: 
                        guidance: float, seed: int, references: list[str],
                        length: int = 81, fps: float = 25.0,
                        audio_references: list[str] | None = None,
-                       speaker_layout: str = "left_right", **_ignored) -> dict:
+                       speaker_layout: str = "left_right", speaker_mode: str = "sequence",
+                       **_ignored) -> dict:
     """InfiniteTalk (Wan2.1 I2V 14B + the InfiniteTalk model patch), from ComfyUI's own
     template `video_wan2_1_infinitetalk.json`, with its two-chunk example unrolled to as
     many chunks as the audio needs:
@@ -1043,8 +1044,14 @@ def build_infinitetalk(spec: dict, prompt: str, width: int, height: int, steps: 
         g["12"] = {"class_type": "LoadAudio", "inputs": {"audio": audios[1]}}
         g["13"] = {"class_type": "AudioEncoderEncode", "inputs": {
             "audio_encoder": ["6", 0], "audio": ["12", 0]}}
-        g["14"] = {"class_type": "AudioConcat", "inputs": {
-            "audio1": ["10", 0], "audio2": ["12", 0], "direction": "after"}}
+        if speaker_mode == "together":
+            # Both tracks on one timeline: the soundtrack is their sum, and the custom node
+            # (custom_nodes/wis_infinitetalk_together.py) conditions each face on its own track.
+            g["14"] = {"class_type": "AudioMerge", "inputs": {
+                "audio1": ["10", 0], "audio2": ["12", 0], "merge_method": "add"}}
+        else:
+            g["14"] = {"class_type": "AudioConcat", "inputs": {
+                "audio1": ["10", 0], "audio2": ["12", 0], "direction": "after"}}
         g["15"] = {"class_type": "SolidMask", "inputs": {
             "value": 0.0, "width": int(width), "height": int(height)}}
         g["16"] = {"class_type": "SolidMask", "inputs": {
@@ -1063,7 +1070,8 @@ def build_infinitetalk(spec: dict, prompt: str, width: int, height: int, steps: 
     for c in range(infinitetalk_chunks(int(length), chunk, motion)):
         b = 100 + c * 10
         it, sch, gd, nz, sm, dec = (str(b + i) for i in range(6))
-        g[it] = {"class_type": "WanInfiniteTalkToVideo", "inputs": {
+        g[it] = {"class_type": "WanInfiniteTalkToVideoTogether" if two and speaker_mode == "together"
+                 else "WanInfiniteTalkToVideo", "inputs": {
             **mode, "model": ["2", 0], "model_patch": ["5", 0], "positive": ["7", 0],
             "negative": ["8", 0], "vae": ["4", 0], "width": int(width), "height": int(height),
             "length": chunk, "audio_encoder_output_1": ["11", 0], "motion_frame_count": motion,

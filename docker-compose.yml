@@ -152,7 +152,7 @@ services:
       ./env/bin/python main.py
       --listen 0.0.0.0 --port 8188
       --disable-all-custom-nodes
-      --whitelist-custom-nodes ComfyUI-Viggle-Remake
+      --whitelist-custom-nodes ComfyUI-Viggle-Remake WIS-InfiniteTalk-Together
       --disable-cuda-malloc
       --output-directory /comfy-run/output
       --input-directory /comfy-run/input

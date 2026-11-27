@@ -32,7 +32,7 @@ KNOWN_VIDEO_FIELDS = {
     "length", "seconds", "fps", "seed", "steps", "guidance",
     "client_request_id", "priority", "metadata", "callback_url",
     "reference_images", "reference_audio", "reference_videos", "ref_image_size", "upscale",
-    "motion_prompt", "speaker_layout", "pins",
+    "motion_prompt", "speaker_layout", "speaker_mode", "pins",
 }
 
 # Sniffed, not trusted from the filename or the declared mime -- the same rule
@@ -146,6 +146,12 @@ def _s2v_precheck(body: dict, model_id: str, spec: dict) -> None:
     if body.get("speaker_layout") not in (None, "left_right", "right_left"):
         raise WisError("invalid_request", "speaker_layout must be left_right or right_left",
                        field="speaker_layout")
+    # "sequence" (default): track 1 is spoken, then track 2. "together": both tracks run on the
+    # same timeline (each speaker's lines at their moments, silence elsewhere), so one shot can
+    # hold a back-and-forth with each voice driving its own face (2026-11-27).
+    if body.get("speaker_mode") not in (None, "sequence", "together"):
+        raise WisError("invalid_request", "speaker_mode must be sequence or together",
+                       field="speaker_mode")
     if body.get("reference_images") is not None:
         raise WisError(
             "invalid_request",
@@ -193,9 +199,11 @@ def _s2v_length(body: dict, spec: dict, audio: list[bytes]) -> tuple[float, int,
     fps = float(spec.get("fixed_fps") or 16.0)
     max_seconds = float(spec.get("max_seconds") or 30.0)
     notes: list[str] = []
-    # Several tracks (two speakers) play one after the other: the clip is their sum.
+    # Several tracks (two speakers) play one after the other: the clip is their sum -- or,
+    # spoken together, the longest of them.
     lengths = [audio_duration(a) for a in audio]
-    duration = None if not lengths or None in lengths else sum(lengths)
+    together = body.get("speaker_mode") == "together"
+    duration = None if not lengths or None in lengths else (max(lengths) if together else sum(lengths))
     if duration is None:
         raise WisError("invalid_request",
                        "could not read the length of reference_audio[0]; send WAV, MP3, "
@@ -563,6 +571,7 @@ async def create_video(request: Request, key: dict = Depends(require_key)):
         "reference_videos_b64": reference_videos_b64,
         "motion_prompt": body.get("motion_prompt") if animate else None,
         "speaker_layout": body.get("speaker_layout") or "left_right",
+        "speaker_mode": body.get("speaker_mode") or "sequence",
         "pins": body.get("pins") if remake else None,
         "ref_image_size": ref_image_size,
         "upscale": upscale,

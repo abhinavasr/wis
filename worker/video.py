@@ -152,7 +152,8 @@ def run_video_job(request: dict, progress) -> dict:
                       audio_references=audio_references, seconds=s2v_seconds)
     if talk:
         kwargs = dict(audio_references=audio_references, length=length, fps=fps,
-                      speaker_layout=request.get("speaker_layout") or "left_right")
+                      speaker_layout=request.get("speaker_layout") or "left_right",
+                      speaker_mode=request.get("speaker_mode") or "sequence")
     graph = builder(
         spec, request["prompt"], width, height, steps, guidance, seed, references,
         **kwargs,
