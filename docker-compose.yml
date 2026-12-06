@@ -200,6 +200,29 @@ services:
       retries: 3
       start_period: 60s
 
+  # Nemotron-Labs-Image (2026-12-05): the studio's model for busy scenes (crowds, markets,
+  # many subjects). llama-swap from the studio's Flash-Next image (llama.cpp with CUDA) loads the
+  # GGUF only when the worker asks and drops it on /unload, so it is idle at 0 GB VRAM. The worker
+  # decodes the tokens itself (models/nemotron-image-decoder). See config/nemotron-llama-swap.yaml.
+  nemotron:
+    image: studio-flashnext:latest
+    container_name: wis-nemotron
+    restart: unless-stopped
+    entrypoint: ["/usr/local/bin/llama-swap", "--config", "/config/llama-swap.yaml", "--listen", "0.0.0.0:8080"]
+    volumes:
+      - /home/abhinava/llm-models/nemotron-labs-image/gguf:/models:ro
+      - ./config/nemotron-llama-swap.yaml:/config/llama-swap.yaml:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
   # The public entrypoint. Runs on the host network so the origin the Cloudflare
   # dashboard points at -- http://localhost:8090 -- resolves to the API's published
   # port. Cloudflare terminates TLS at the edge; no inbound port is opened here.

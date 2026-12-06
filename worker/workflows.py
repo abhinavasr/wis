@@ -453,6 +453,51 @@ def build_qwen_image21(spec: dict, prompt: str, width: int, height: int, steps: 
     return graph
 
 
+MINIMAX_H3_IMAGE_NODES = (
+    "UNETLoader", "CLIPLoader", "VAELoader", "MiniMaxH3ImageConditioning",
+    "ConditioningZeroOut", "KSampler", "VAEDecode", "SaveImage", "LoadImage",
+)
+MINIMAX_H3_IMAGE_MAX_REFERENCES = 16
+
+
+def build_minimax_h3_image(spec: dict, prompt: str, width: int, height: int, steps: int,
+                           guidance: float, seed: int, references: list[str],
+                           negative_prompt: str | None = None, true_cfg: float | None = None,
+                           strength: float | None = None) -> dict:
+    """MiniMax H3-Image (2026-12-05): the official Comfy-Org recipe, measured on this card.
+
+    MiniMaxH3ImageConditioning returns the conditioning AND the empty latent for the canvas;
+    references go in through its Autogrow input (DOTTED keys `images.image_1`..., see
+    [[wis-video-models]]) and, with the VAE connected, are also anchored as reference latents.
+    image_1 is the picture an edit starts from. Distilled: 6 steps at CFG 1 with a zeroed
+    negative, so a negative prompt has no effect (the registry says so).
+    """
+    conf = spec.get("comfy") or {}
+    cond = {"clip": ["2", 0], "prompt": prompt, "width": int(width), "height": int(height)}
+    graph: dict = {
+        "1": {"class_type": "UNETLoader", "inputs": {
+            "unet_name": conf["unet"], "weight_dtype": conf.get("weight_dtype", "default")}},
+        "2": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": conf["clip"], "type": conf.get("clip_type", "minimax"), "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": conf["vae"]}},
+    }
+    for i, name in enumerate(references[:MINIMAX_H3_IMAGE_MAX_REFERENCES]):
+        node = str(100 + i)
+        graph[node] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        cond[f"images.image_{i + 1}"] = [node, 0]
+    if references:
+        cond["vae"] = ["3", 0]
+    graph["5"] = {"class_type": "MiniMaxH3ImageConditioning", "inputs": cond}
+    graph["6"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["5", 0]}}
+    graph["7"] = {"class_type": "KSampler", "inputs": {
+        "model": ["1", 0], "seed": int(seed), "steps": int(steps or 6), "cfg": 1.0,
+        "sampler_name": conf.get("sampler", "euler"), "scheduler": conf.get("scheduler", "simple"),
+        "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["5", 1], "denoise": 1.0}}
+    graph["8"] = {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}}
+    graph["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "wis"}}
+    return graph
+
+
 # FLUX.1 needs a different loader pair and a different latent: two text encoders
 # (T5-XXL plus CLIP-L) rather than one, and the SD3-shaped 16-channel latent
 # rather than FLUX.2's 128-channel one at /16.
@@ -1207,10 +1252,12 @@ BUILDERS = {"flux2": build_flux2, "flux1": build_flux1,
             "infinitetalk": build_infinitetalk,
             "viggle_remake": build_viggle_remake,
             "ideogram4": build_ideogram4, "qwen_image": build_qwen_image,
-            "qwen_edit": build_qwen_edit, "qwen_image21": build_qwen_image21}
+            "qwen_edit": build_qwen_edit, "qwen_image21": build_qwen_image21,
+            "minimax_h3_image": build_minimax_h3_image}
 REQUIRED_NODES = {"flux2": FLUX2_NODES, "flux1": FLUX1_NODES,
                   "ideogram4": IDEOGRAM4_NODES, "qwen_image": QWEN_IMAGE_NODES,
-                  "qwen_edit": QWEN_EDIT_NODES, "qwen_image21": QWEN21_NODES}
+                  "qwen_edit": QWEN_EDIT_NODES, "qwen_image21": QWEN21_NODES,
+                  "minimax_h3_image": MINIMAX_H3_IMAGE_NODES}
 
 
 def builder_for(spec: dict):

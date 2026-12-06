@@ -679,6 +679,62 @@ MODELS: dict[str, dict] = {
             "fixed by its schedule; no negative prompt."
         ),
     },
+    # MiniMax H3-Image (added 2026-12-05 on request: "replace flux.2 with h3-image" in the
+    # studio). A 33.1B DiT distilled to 6 steps at CFG 1, tuned for 2048x2048 of area; text-to-
+    # image, editing and up to 16 reference pictures (<Picture n>) in one checkpoint. The text
+    # encoder is the SAME Qwen3-VL-32B nvfp4 file the H3 video models use. Measured on this card
+    # (~/h3image-eval): 13-15 s at 1024^2, 15-16 s at 2048^2, ~18 s with a reference; ComfyUI
+    # swaps encoder and DiT, so it takes the whole card while it runs.
+    # LICENSE: MiniMax-H3-Image Community Licence -- hosting it for third parties or >$1M
+    # revenue needs MiniMax's written authorisation.
+    "minimax-h3-image": {
+        "id": "minimax-h3-image",
+        "engine": "comfy",
+        "repo": "Comfy-Org/MiniMax-H3-Image",
+        "capabilities": ["text_to_image", "image_to_image", "multi_reference", "transparent"],
+        "supports_negative_prompt": False,
+        "max_reference_images": 16,
+        "transparency": {"supported": True, "strategy": "hybrid", "matting_model": "birefnet-hr"},
+        "supported_sizes": {"mode": "arbitrary", "multiple_of": 32, "max_pixels": 16777216},
+        "native_buckets": ["2048x2048", "1536x2720", "2720x1536", "1792x2336", "2336x1792"],
+        "defaults": {"steps": 6, "guidance": 1.0},
+        "comfy": {
+            "graph": "minimax_h3_image",
+            "unet": "minimax_h3_image_pruned_int8_convrot.safetensors",
+            "weight_dtype": "default",
+            "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "clip_type": "minimax",
+            "vae": "minimax_h3_image_vae_fp16.safetensors",
+            "sampler": "euler",
+            "scheduler": "simple",
+        },
+        "notes": (
+            "MiniMax H3-Image (33B, int8_convrot, 6 steps) on the local ComfyUI: text-to-image, "
+            "editing and up to 16 references (<Picture 1>...) in one checkpoint; strongest "
+            "character identity from a reference. ~13-16 s per picture up to 2048x2048."
+        ),
+    },
+    # Nemotron-Labs-Image-30B-A3B (added 2026-12-05: the studio's "fallback to Nemotron for busy
+    # scenes"). An autoregressive MoE that writes visual tokens (llama.cpp, the `nemotron`
+    # service) decoded to pixels by the worker (worker/nemotron.py). Best adherence on crowded,
+    # multi-subject scenes measured here; text only -- no references, no negative prompt.
+    # ~30 s at 1024x1024 (IQ4_NL, 147 tok/s). LICENCE: NVIDIA non-commercial research/evaluation.
+    "nemotron-image": {
+        "id": "nemotron-image",
+        "engine": "nemotron",
+        "repo": "nvidia/Nemotron-Labs-Image-30B-A3B (GGUF: shefowl, IQ4_NL)",
+        "capabilities": ["text_to_image", "transparent"],
+        "supports_negative_prompt": False,
+        "max_reference_images": 0,
+        "transparency": {"supported": True, "strategy": "hybrid", "matting_model": "birefnet-hr"},
+        "supported_sizes": {"mode": "arbitrary", "multiple_of": 16, "max_pixels": 1474560},
+        "native_buckets": ["1024x1024", "1184x880", "880x1184", "1248x832", "832x1248"],
+        "defaults": {"steps": 1, "guidance": 1.0},
+        "notes": (
+            "NVIDIA Nemotron-Labs-Image (30B MoE, 3B active) via llama.cpp: the strongest prompt "
+            "adherence on crowded, multi-subject scenes; text-to-image only, ~30 s per picture."
+        ),
+    },
     "ideogram-4": {
         "id": "ideogram-4",
         "engine": "comfy",

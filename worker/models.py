@@ -114,6 +114,10 @@ class ModelManager:
             return False
         if model_id in self._pipes:
             return True
+        if MODELS[model_id].get("engine") == "nemotron":
+            # Out of process too: the token service answers and the decoder is on disk.
+            from worker import nemotron
+            return nemotron.available()
         if MODELS[model_id].get("engine") == "comfy":
             # Its weights live in ComfyUI's library, not ours, and there is no
             # marker to key off. Readiness is whether the backend answers --
@@ -184,6 +188,18 @@ class ModelManager:
             spec = MODELS[model_id]
             self.loading = model_id
             started = time.time()
+
+            if spec.get("engine") == "nemotron":
+                # Out-of-process tokens (the nemotron service) + a CPU decoder loaded on first
+                # use: nothing goes on the card here (worker/nemotron.py, 2026-12-05).
+                from worker import nemotron
+                try:
+                    pipe = nemotron.NemotronPipeline(model_id, spec)
+                finally:
+                    self.loading = None
+                cache[model_id] = pipe
+                log.info("attached %s in %.1fs", model_id, time.time() - started)
+                return pipe
 
             if spec.get("engine") == "comfy":
                 # Out-of-process: no weights are loaded here, so there is no

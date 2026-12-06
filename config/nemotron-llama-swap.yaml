@@ -1,0 +1,13 @@
+# WIS nemotron-image (2026-12-05): NVIDIA Nemotron-Labs-Image-30B-A3B as a llama.cpp model that
+# writes an image's visual tokens; the WIS worker turns them into pixels with the L24SQ decoder.
+# llama-swap loads it only when asked and the worker unloads it after every picture (/unload), so
+# it holds no GPU memory while idle. IQ4_NL: 20 GB on the card, ~147 tok/s, 1024x1024 = 4,160
+# tokens ~ 28.5 s (measured 2026-12-04, ~/nemotron-eval).
+healthCheckTimeout: 300
+models:
+  nemotron-image:
+    cmd: >
+      /app/llama-server --port ${PORT} --host 127.0.0.1
+      -m /models/Nemotron-Labs-Image-30B-A3B-IQ4_NL.gguf
+      -ngl 99 -fa on -c 6144 -np 1
+    ttl: 60
