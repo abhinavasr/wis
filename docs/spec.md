@@ -278,6 +278,14 @@ sha256) and `Cache-Control: private, max-age=3600`. `HEAD` and `Range` are suppo
 Cancels a `queued` or `running` job and frees the GPU slot. Returns `200` with the job
 body. Cancelling a terminal job is a `200` no-op.
 
+**`?purge=true`** (added 2026-12-15) also deletes the job, its artifacts and its reference
+images as soon as it is terminal, instead of keeping them for the 24 h retention, and answers
+`{"id", "status", "purged": true}`. A job still running when the cancel's short wait ends is
+not purged (`purged` absent; the job body comes back); the retention sweep removes it later.
+The Batiyao AI Engine calls this after downloading every artifact, because it promises to
+delete a person's content on delivery. For a video job use this same path,
+`DELETE /v1/images/{id}?purge=true`; the `/v1/videos/{id}` alias only cancels.
+
 ### `POST /v1/packs` — whole-pack generation
 
 See §10. One request describing every layer of a wallpaper, all checking and

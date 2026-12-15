@@ -34,19 +34,23 @@ def _unlink(path: str | None) -> None:
         pass
 
 
+def purge_job(conn, job_id: str) -> None:
+    """Delete one job, its artifacts and its reference images now."""
+    for art in conn.execute("SELECT path FROM artifacts WHERE job_id=?", (job_id,)).fetchall():
+        _unlink(art["path"])
+    conn.execute("DELETE FROM artifacts WHERE job_id=?", (job_id,))
+    conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+    shutil.rmtree(os.path.join(cfg.ARTIFACT_DIR, "refs", job_id), ignore_errors=True)
+    shutil.rmtree(os.path.join(cfg.ARTIFACT_DIR, "jobs", job_id), ignore_errors=True)
+
+
 def sweep_once() -> dict:
     conn = db.connect()
     now = now_epoch()
     removed_jobs = 0
 
     for row in conn.execute("SELECT id FROM jobs WHERE expires_at < ?", (now,)).fetchall():
-        job_id = row["id"]
-        for art in conn.execute("SELECT path FROM artifacts WHERE job_id=?", (job_id,)).fetchall():
-            _unlink(art["path"])
-        conn.execute("DELETE FROM artifacts WHERE job_id=?", (job_id,))
-        conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
-        shutil.rmtree(os.path.join(cfg.ARTIFACT_DIR, "refs", job_id), ignore_errors=True)
-        shutil.rmtree(os.path.join(cfg.ARTIFACT_DIR, "jobs", job_id), ignore_errors=True)
+        purge_job(conn, row["id"])
         removed_jobs += 1
 
     removed_uploads = 0

@@ -13,6 +13,7 @@ from api import jobs
 from api.deps import require_key, request_id_of
 from api.validate import validate_create
 from api.routes.health import build_health
+from api import retention
 from wis_common import db, registry
 from wis_common.auth import rate_limit_for
 from wis_common.config import cfg
@@ -200,7 +201,12 @@ async def get_image(job_id: str, request: Request, key: dict = Depends(require_k
 
 
 @router.delete("/v1/images/{job_id}")
-async def cancel_image(job_id: str, request: Request, key: dict = Depends(require_key)):
+async def cancel_image(job_id: str, request: Request, key: dict = Depends(require_key),
+                       purge: bool = False):
+    """Cancel a job. With ?purge=true, also delete it, its artifacts and its
+    references as soon as it is terminal: a caller that has its files (the
+    Batiyao AI Engine, which purges on delivery) need not leave them here for
+    the 24 h retention."""
     row = jobs.get_row(job_id, key)
     jobs.cancel(row)
     # Give the worker a moment to observe the flag so the reported state is honest.
@@ -212,6 +218,9 @@ async def cancel_image(job_id: str, request: Request, key: dict = Depends(requir
                 break
     else:
         row = db.connect().execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if purge and row["status"] in jobs.TERMINAL:
+        retention.purge_job(db.connect(), job_id)
+        return {"id": job_id, "status": row["status"], "purged": True}
     return jobs.serialize(row)
 
 
