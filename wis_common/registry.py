@@ -987,8 +987,10 @@ MODELS["wan2.2-i2v-lightning"] = {
     "fixed_fps": 16.0,
     "frame_grid": "4k+1",
     "requires_image": True,
-    "max_length_frames": 81,
-    "limits": {"max_seconds": 5.0, "fps": 16, "image": "required (the first frame)"},
+    # 161 frames = 10 s at 16 fps. Measured 2026-12-18 on the family test at 1280x704: 520 s,
+    # faces clean to the last frame, steady motion (no freeze/loop). Trained on ~5 s clips.
+    "max_length_frames": 161,
+    "limits": {"max_seconds": 10.0, "fps": 16, "image": "required (the first frame)"},
     "comfy": {
         "graph": "wan22_i2v",
         "unet_high": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
@@ -1000,7 +1002,7 @@ MODELS["wan2.2-i2v-lightning"] = {
         "shift": 5.0, "split_step": 2, "negative": _WAN_NEG,
     },
     "notes": ("Wan2.2 image-to-video (A14B, both experts) with lightx2v 4-step Lightning LoRAs on "
-              "the local ComfyUI: `image` = first frame, 16 fps, up to 81 frames (5 s), silent."),
+              "the local ComfyUI: `image` = first frame, 16 fps, up to 161 frames (10 s), silent."),
 }
 
 
