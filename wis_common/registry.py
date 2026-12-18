@@ -909,6 +909,101 @@ MODELS: dict[str, dict] = {
 }
 
 
+# minimax-h3-ref2v-turbo: the same ref2va checkpoint with lightx2v's "MiniMax-H3 Turbo Fusion"
+# LoRA (8-step, 2026-11-24: their ref2va distillation x1.0 + Pika Ref2VA Flex x0.4 + Larry Turbo
+# v4 x0.4), euler, sigma shift video 12 / audio 3, per that README. A/B 2026-12-17
+# (~/ab-ref2v-turbo-2026-12-17/): 60 s vs 102 s for 5 s at 480x864 with the same look, but it
+# missed the prompt's action (an umbrella "opened" by drawing a second, already-open one). So it
+# is offered NEXT TO minimax-h3-ref2v, never instead of it: its own id, so callers choose.
+# Built from the base entry (same fields, limits and graph) and placed right after it.
+def _with_ref2v_turbo(models: dict) -> dict:
+    base = models["minimax-h3-ref2v"]
+    turbo = {**base, "id": "minimax-h3-ref2v-turbo",
+             "defaults": {**base["defaults"], "steps": 8},
+             "comfy": {**base["comfy"],
+                       "lora": "minimax_h3_ref2v_turbo_fusion_8step_v1.0_pruned_comfyui.safetensors",
+                       "lora_strength": 1.0, "sampler": "euler", "scheduler": "simple",
+                       "shift_video": 12.0, "shift_audio": 3.0},
+             "notes": ("MiniMax H3 reference-to-video with lightx2v's Turbo Fusion LoRA: 8 steps, "
+                       "about 2x faster than minimax-h3-ref2v, same fields and native audio. "
+                       "Follows the prompt's action less faithfully.")}
+    out = {}
+    for mid, spec in models.items():
+        out[mid] = spec
+        if mid == "minimax-h3-ref2v":
+            out["minimax-h3-ref2v-turbo"] = turbo
+    return out
+
+
+MODELS = _with_ref2v_turbo(MODELS)
+
+
+# minimax-h3-i2v-768p (2026-12-17, owner: "make 768p the default"): the same fl2va checkpoint at
+# 768p with lightx2v's fl2v Turbo 8-step 768p v1.2 LoRA, euler, sigma shift 12/3. Face test on a
+# wide family shot (~/video-face-tests-2026-12-17/): 480p i2v melted the faces (each ~40 px);
+# 1344x768 + this LoRA gave clean faces in the same time (212 s vs ~215 s for 5 s). Realism
+# People LoRA made 480p worse and added a cut at 768p, so it is not used.
+def _with_i2v_768p(models: dict) -> dict:
+    base = models["minimax-h3-i2v"]
+    hd = {**base, "id": "minimax-h3-i2v-768p",
+          "native_buckets": ["768x1344", "1344x768", "1024x1024"],
+          "defaults": {**base["defaults"], "steps": 8},
+          "comfy": {**base["comfy"],
+                    "lora": "minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors",
+                    "lora_strength": 1.0, "sampler": "euler", "scheduler": "simple",
+                    "shift_video": 12.0, "shift_audio": 3.0},
+          "notes": ("MiniMax H3 image-to-video at 768p (1344x768) with lightx2v's Turbo 768p LoRA, "
+                    "8 steps: about the same time as minimax-h3-i2v at 480p, with ~2.5x the pixels "
+                    "per face. Silent, like minimax-h3-i2v.")}
+    out = {}
+    for mid, spec in models.items():
+        out[mid] = spec
+        if mid == "minimax-h3-i2v":
+            out["minimax-h3-i2v-768p"] = hd
+    return out
+
+
+MODELS = _with_i2v_768p(MODELS)
+
+
+# wan2.2-i2v-lightning (2026-12-17, owner: "add as an extra option"): Wan2.2 I2V A14B fp8,
+# both experts, with lightx2v's 4-step Lightning LoRAs. Face test (~/video-face-tests-2026-12-17/
+# G-*): clean faces and the steadiest camera at 1280x720, 169 s for 5 s; likeness slightly
+# weaker than minimax-h3-i2v-768p; 16 fps; silent. Natively a 5 s model (81 frames).
+_WAN_NEG = ("色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+            "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，"
+            "手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走")
+MODELS["wan2.2-i2v-lightning"] = {
+    "id": "wan2.2-i2v-lightning",
+    "engine": "comfy",
+    "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "capabilities": ["image_to_video"],
+    "media": "video",
+    "supports_negative_prompt": True,
+    "transparency": {"supported": False, "strategy": "none"},
+    "supported_sizes": {"mode": "arbitrary", "multiple_of": 32, "max_pixels": 2359296},
+    "native_buckets": ["1280x704", "704x1280", "960x960"],   # multiples of 32 (WIS rule)
+    "defaults": {"steps": 4, "guidance": 1.0, "length": 81, "fps": 16.0},
+    "fixed_fps": 16.0,
+    "frame_grid": "4k+1",
+    "requires_image": True,
+    "max_length_frames": 81,
+    "limits": {"max_seconds": 5.0, "fps": 16, "image": "required (the first frame)"},
+    "comfy": {
+        "graph": "wan22_i2v",
+        "unet_high": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+        "unet_low": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+        "lora_high": "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+        "lora_low": "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+        "clip": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+        "vae": "wan_2.1_vae.safetensors",
+        "shift": 5.0, "split_step": 2, "negative": _WAN_NEG,
+    },
+    "notes": ("Wan2.2 image-to-video (A14B, both experts) with lightx2v 4-step Lightning LoRAs on "
+              "the local ComfyUI: `image` = first frame, 16 fps, up to 81 frames (5 s), silent."),
+}
+
+
 def known(model_id: str) -> bool:
     return model_id in MODELS
 

@@ -294,8 +294,14 @@ async def create_video(request: Request, key: dict = Depends(require_key)):
                            f"model '{model_id}' needs reference_videos: [{{b64, mime}}] -- "
                            "exactly one video whose movements are copied",
                            field="reference_videos")
+    # A model on Wan's 4k+1 frame grid (wan2.2-i2v-lightning, 2026-12-17) runs at its fixed fps
+    # and needs its start picture; MiniMax's 17k+5 snapping below does not apply to it.
+    wan_grid = spec.get("frame_grid") == "4k+1"
+    if wan_grid and spec.get("requires_image") and body.get("image") is None:
+        raise WisError("invalid_request", f"model '{model_id}' needs image: {{b64, mime}} -- "
+                       "the first frame", field="image")
     fps = float(body.get("fps") or defaults.get("fps", 24.0))
-    if s2v:
+    if s2v or wan_grid:
         fps = float(spec.get("fixed_fps") or 16.0)
     # `seconds` is a convenience: the consumer's admin surface is in seconds and
     # the model's is in frames, and converting in one place beats each caller
@@ -323,7 +329,7 @@ async def create_video(request: Request, key: dict = Depends(require_key)):
                 body["reference_images"]) or not all(isinstance(p, int) and p >= 0 for p in pins)):
             raise WisError("invalid_request", "pins must list one source frame (an integer) "
                            "per reference image, or be left out", field="pins")
-    if animate:
+    if animate or wan_grid:
         length = max(5, 4 * round((length - 1) / 4) + 1)
     elif not s2v:
         length = snap_length(length)
@@ -527,9 +533,14 @@ async def create_video(request: Request, key: dict = Depends(require_key)):
 
     first_frame_b64 = None
     last_frame_b64 = None
+    # MiniMax H3 ref2va has no first-frame INPUT, but its conditioning takes anchors:
+    # MiniMaxH3AddGuide pins an image at a frame index (0 = first, -1 = last). Added
+    # 2026-12-17 so ref2v can animate a picture (Batiyao video.animate). Viggle still has no
+    # anchor and keeps the 400 below.
+    anchors = (spec.get("comfy") or {}).get("graph") == "minimax_h3_ref2v"
     image = body.get("image")
     if image is not None:
-        if takes_references:
+        if takes_references and not anchors:
             # ref2va has no first-frame slot at all. Accepting this and wiring it
             # nowhere is the exact failure this endpoint already carries one 400
             # for, so it gets its own.
@@ -542,11 +553,11 @@ async def create_video(request: Request, key: dict = Depends(require_key)):
         first_frame_b64 = _decode_frame(image, "image")
 
     if body.get("last_image") is not None:
-        if takes_references:
+        if takes_references and not anchors:
             raise WisError("invalid_request",
                            f"model '{model_id}' has no last-frame input",
                            field="last_image")
-        if first_frame_b64 is None:
+        if first_frame_b64 is None and not anchors:
             # The worker reads the closing frame as references[1]; with no
             # opening frame it would land in the first_frame slot instead and
             # the clip would start where it was meant to end.

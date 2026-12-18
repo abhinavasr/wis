@@ -88,7 +88,8 @@ def run_video_job(request: dict, progress) -> dict:
     else:
         requested = int(request.get("length") or defaults.get("length", 124))
         # Wan Animate frames are on Wan's 4k+1 grid (set by the route), not MiniMax's.
-        length = requested if graph_name == "wan_animate2" else snap_length(requested)
+        length = (requested if graph_name == "wan_animate2" or spec.get("frame_grid") == "4k+1"
+                  else snap_length(requested))
         fps = float(request.get("fps") or defaults.get("fps", 24.0))
     steps = int(request.get("steps") or defaults.get("steps", 20))
     guidance = float(request.get("guidance") if request.get("guidance") is not None
@@ -118,6 +119,7 @@ def run_video_job(request: dict, progress) -> dict:
     # index i is what the prompt calls <Picture i+1>. Both are order-sensitive,
     # so nothing here sorts, de-duplicates or skips a slot.
     references: list[str] = []
+    anchors: dict[str, str] = {}
 
     if graph_name in ("minimax_h3_ref2v", "viggle_remake"):
         ref_b64 = request.get("reference_images_b64") or []
@@ -125,6 +127,13 @@ def run_video_job(request: dict, progress) -> dict:
             progress(6 + i, f"uploading reference image {i + 1} of {len(ref_b64)}")
             frame = Image.open(io.BytesIO(base64.b64decode(item))).convert("RGB")
             references.append(client.upload_image(frame, f"wis_video_ref{i}.png"))
+        # ref2v only: the opening / closing frame as anchors (MiniMaxH3AddGuide), not refs.
+        for key, fname in (("first_frame_b64", "wis_video_anchor_first.png"),
+                           ("last_frame_b64", "wis_video_anchor_last.png")):
+            if graph_name == "minimax_h3_ref2v" and request.get(key):
+                progress(9, "uploading the anchored frame")
+                frame = Image.open(io.BytesIO(base64.b64decode(request[key]))).convert("RGB")
+                anchors[key] = client.upload_image(frame, fname)
     else:
         first_b64 = request.get("first_frame_b64")
         if first_b64:
@@ -161,6 +170,8 @@ def run_video_job(request: dict, progress) -> dict:
     if graph_name == "minimax_h3_ref2v":
         kwargs["audio_references"] = audio_references
         kwargs["video_references"] = video_references
+        kwargs["anchor_first"] = anchors.get("first_frame_b64")
+        kwargs["anchor_last"] = anchors.get("last_frame_b64")
     if graph_name == "viggle_remake":
         kwargs["video_references"] = video_references
         kwargs["pins"] = request.get("pins")

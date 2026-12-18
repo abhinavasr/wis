@@ -652,6 +652,18 @@ def build_minimax_h3_i2v(spec: dict, prompt: str, width: int, height: int, steps
             "format": conf.get("format", "auto"), "codec": conf.get("codec", "auto"),
         }},
     }
+    # Optional turbo (minimax-h3-i2v-768p, 2026-12-17): a distillation LoRA, then H3's own sigma
+    # shift. Gated on `lora`, NOT on shift_video: the base i2v entry has always carried unused
+    # shift keys, and keying on them would silently change minimax-h3-i2v's graph.
+    if conf.get("lora"):
+        graph["50"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": ["1", 0], "lora_name": conf["lora"],
+            "strength_model": float(conf.get("lora_strength", 1.0))}}
+        graph["51"] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {
+            "model": ["50", 0], "shift_video": float(conf.get("shift_video", 12.0)),
+            "shift_audio": float(conf.get("shift_audio", 3.0))}}
+        graph["9"]["inputs"]["model"] = ["51", 0]
+        graph["10"]["inputs"]["model"] = ["51", 0]
     if references:
         graph["5"] = {"class_type": "LoadImage", "inputs": {"image": references[0]}}
         graph["6"]["inputs"]["first_frame"] = ["5", 0]
@@ -671,7 +683,9 @@ def build_minimax_h3_ref2v(spec: dict, prompt: str, width: int, height: int, ste
                            strength: float | None = None, length: int = 124,
                            fps: float = 24.0, audio_references: list[str] | None = None,
                            ref_image_size: str | None = None,
-                           video_references: list[str] | None = None) -> dict:
+                           video_references: list[str] | None = None,
+                           anchor_first: str | None = None,
+                           anchor_last: str | None = None) -> dict:
     """MiniMax H3 reference-to-video, run locally on ComfyUI.
 
     Reference videos (added 2026-11-24): LoadVideo -> Video Slice (15 s cap, so a long
@@ -768,6 +782,43 @@ def build_minimax_h3_ref2v(spec: dict, prompt: str, width: int, height: int, ste
             "format": conf.get("format", "auto"), "codec": conf.get("codec", "auto"),
         }},
     }
+
+    # Optional speed-up (minimax-h3-ref2v-turbo, 2026-12-17): a distillation LoRA after the
+    # loader, then MiniMax H3's own sigma shift (video 12 / audio 3), as lightx2v's Turbo
+    # Fusion README prescribes. Neither key is set for minimax-h3-ref2v, whose graph is
+    # unchanged.
+    model_ref = ["1", 0]
+    if conf.get("lora"):
+        graph["50"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
+            "model": model_ref, "lora_name": conf["lora"],
+            "strength_model": float(conf.get("lora_strength", 1.0))}}
+        model_ref = ["50", 0]
+    if conf.get("shift_video") is not None:
+        graph["51"] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {
+            "model": model_ref, "shift_video": float(conf["shift_video"]),
+            "shift_audio": float(conf.get("shift_audio", 3.0))}}
+        model_ref = ["51", 0]
+    graph["9"]["inputs"]["model"] = model_ref
+    graph["10"]["inputs"]["model"] = model_ref
+
+    # Anchored frames (2026-12-17): ref2va has no first-frame input, but MiniMaxH3AddGuide pins
+    # an image at a frame index of any H3 video -- 0 = the opening frame, -1 = the closing one.
+    # Each is scaled/cropped to the output size first, then chained into the guider's
+    # conditioning. Without anchors the graph is exactly as before.
+    cond = ["6", 0]
+    for n, (name, idx) in enumerate(((anchor_first, 0), (anchor_last, -1))):
+        if not name:
+            continue
+        load, scale, guide = str(400 + n), str(410 + n), str(420 + n)
+        graph[load] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        graph[scale] = {"class_type": "ImageScale", "inputs": {
+            "image": [load, 0], "upscale_method": "lanczos", "width": int(width),
+            "height": int(height), "crop": "center"}}
+        graph[guide] = {"class_type": "MiniMaxH3AddGuide", "inputs": {
+            "positive": cond, "latent": ["6", 1], "frame_idx": idx,
+            "vae": ["3", 0], "image": [scale, 0]}}
+        cond = [guide, 0]
+    graph["10"]["inputs"]["conditioning"] = cond
 
     for i, name in enumerate(images):
         node = str(100 + i)
@@ -1244,9 +1295,60 @@ def build_wan_animate2(spec: dict, prompt: str, width: int, height: int, steps: 
     return graph
 
 
+def build_wan22_i2v(spec: dict, prompt: str, width: int, height: int, steps: int,
+                    guidance: float, seed: int, references: list[str],
+                    negative_prompt: str | None = None, true_cfg: float | None = None,
+                    strength: float | None = None, length: int = 81, fps: float = 16.0,
+                    **_ignored) -> dict:
+    """Wan2.2 I2V A14B + lightx2v 4-step Lightning LoRAs (added 2026-12-17).
+
+    Flattened from ComfyUI's own `video_wan2_2_14B_i2v` template, its "Enable 4steps LoRA"
+    path: two experts in sequence -- the high-noise one (+ its LoRA) samples steps 0..2 and
+    hands over its leftover noise, the low-noise one (+ its LoRA) finishes steps 2..4 -- each
+    behind ModelSamplingSD3(shift 5), cfg 1, euler/simple. WanImageToVideo conditions on the
+    start picture (`references[0]`). Silent, 16 fps, 4k+1 frames. Measured on the owner's
+    family test at 1280x720, 81 frames: 169 s, clean faces, steady camera.
+    """
+    conf = spec.get("comfy") or {}
+    split = int(conf.get("split_step", 2))
+    shift = float(conf.get("shift", 5.0))
+    graph: dict = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": conf["unet_high"], "weight_dtype": "default"}},
+        "2": {"class_type": "UNETLoader", "inputs": {"unet_name": conf["unet_low"], "weight_dtype": "default"}},
+        "3": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": conf["lora_high"], "strength_model": 1.0}},
+        "4": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["2", 0], "lora_name": conf["lora_low"], "strength_model": 1.0}},
+        "5": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["3", 0], "shift": shift}},
+        "6": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["4", 0], "shift": shift}},
+        "7": {"class_type": "CLIPLoader", "inputs": {"clip_name": conf["clip"], "type": "wan", "device": "default"}},
+        "8": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["7", 0], "text": prompt}},
+        "9": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["7", 0], "text": negative_prompt or conf.get("negative", "")}},
+        "10": {"class_type": "VAELoader", "inputs": {"vae_name": conf["vae"]}},
+        "11": {"class_type": "LoadImage", "inputs": {"image": references[0]}},
+        "12": {"class_type": "WanImageToVideo", "inputs": {
+            "positive": ["8", 0], "negative": ["9", 0], "vae": ["10", 0], "start_image": ["11", 0],
+            "width": int(width), "height": int(height), "length": int(length), "batch_size": 1}},
+        "13": {"class_type": "KSamplerAdvanced", "inputs": {
+            "model": ["5", 0], "add_noise": "enable", "noise_seed": int(seed), "steps": int(steps),
+            "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0],
+            "negative": ["12", 1], "latent_image": ["12", 2], "start_at_step": 0,
+            "end_at_step": split, "return_with_leftover_noise": "enable"}},
+        "14": {"class_type": "KSamplerAdvanced", "inputs": {
+            "model": ["6", 0], "add_noise": "disable", "noise_seed": int(seed), "steps": int(steps),
+            "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "positive": ["12", 0],
+            "negative": ["12", 1], "latent_image": ["13", 0], "start_at_step": split,
+            "end_at_step": 10000, "return_with_leftover_noise": "disable"}},
+        "15": {"class_type": "VAEDecode", "inputs": {"samples": ["14", 0], "vae": ["10", 0]}},
+        "16": {"class_type": "CreateVideo", "inputs": {"images": ["15", 0], "fps": float(fps)}},
+        "17": {"class_type": "SaveVideo", "inputs": {"video": ["16", 0], "filename_prefix": "wis_video",
+                                                      "format": "auto", "codec": "auto"}},
+    }
+    return graph
+
+
 BUILDERS = {"flux2": build_flux2, "flux1": build_flux1,
             "minimax_h3_i2v": build_minimax_h3_i2v,
             "minimax_h3_ref2v": build_minimax_h3_ref2v,
+            "wan22_i2v": build_wan22_i2v,
             "wan_s2v": build_wan_s2v,
             "wan_animate2": build_wan_animate2,
             "infinitetalk": build_infinitetalk,
