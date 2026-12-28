@@ -338,14 +338,14 @@ a revision is a restart rather than a deploy on this box.
 
 ### Reference images in a pack
 
-`reference_images` is a **pack-level** field (0-4, `b64` or `upload_id`), sent once rather than
-per layer. Layers opt in with `use_references`, defaulting **on for `background` and
-`foreground`, off for `effects` and `front`** -- a reference image is subject-bearing, so
-conditioning an atmosphere layer on one is an instruction to draw the subject.
+`reference_images` is a **pack-level** field (0-8, `b64` or `upload_id`), sent once rather than
+per layer. Layers opt in with `use_references`, defaulting **on for `foreground` only** -- a
+reference image is subject-bearing, so conditioning any other layer on one is an instruction to
+draw the subject.
 
-Reference-conditioned layers generate at `WIS_REFERENCE_BUCKET_PIXELS` (1 MP) rather than 2 MP,
-because the references are appended to the transformer sequence and the 2 MP bucket has no
-headroom left for them. Per-layer opt-in means only the conditioned layers pay that.
+On `flux-2-dev`, reference-conditioned layers generate at 1 MP rather than 2 MP, because the
+references are appended to the transformer sequence and the 2 MP bucket has no headroom left for
+them. Per-layer opt-in means only the conditioned layers pay that. Other models keep 2 MP.
 
 ### The content check
 

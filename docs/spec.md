@@ -81,7 +81,7 @@ GPU, so it cannot queue behind generation. Measured p99 on this host: **~2 ms**.
   "gpu": { "available": true, "name": "NVIDIA GeForce RTX 4090",
            "vram_total_mb": 24080, "vram_free_mb": 22993 },
   "limits": { "max_width": 4096, "max_height": 4096, "max_pixels": 8388608,
-              "max_reference_images": 4, "max_job_seconds": 900 },
+              "max_reference_images": 8, "max_job_seconds": 900 },
   "checked_at": "2026-09-02T18:40:54.185Z"
 }
 ```
@@ -128,7 +128,33 @@ Top-level `warming` is `true` while any model is in that state. Note that `statu
 ### `GET /v1/models`
 
 Reports each model's capabilities, sizing behaviour, defaults, and — honestly — its
-transparency strategy. See §5.
+transparency strategy. See §5. This endpoint is the authority on which models exist and what
+each accepts; the table below is a guide to it, current at 2026-12-28.
+
+#### Image models
+
+| `id` | References | `negative_prompt` | Measured time | Notes |
+|---|---|---|---|---|
+| `flux-2-klein-9b` | yes | ignored | 12 s at 1344×2992 | The service default. `flux-2-klein-9b-comfy` is the same model on ComfyUI. |
+| `flux-2-dev` | yes | ignored | 156–195 s per attempt at 1344×2992 | Drawn at ~1 MP when references are attached, ~2 MP otherwise. |
+| `minimax-h3-image` | ≤ 16 | ignored | 13–16 s at 1024²–2048²; 48 s for one reference job | Strong identity from a reference. Name references in the prompt as `<Picture 1>`, `<Picture 2>`, … in the order sent. |
+| `qwen-image-2.1` | ≤ 10 | **honoured** | ~15 s at 1 MP, warm | Generates and edits. |
+| `qwen-image-2.1-turbo` | ≤ 10 | ignored | ~10 s at 1 MP, warm | 8 fixed steps; `steps` and `guidance` have no useful range. |
+| `qwen-image-2512` | none | **honoured** | 58 s at 1344×2992 | Text to image only. |
+| `qwen-image-edit-2511` | ≤ 3 | **honoured** | ~155 s at 1344×2992 | An edit model: it tends to preserve what the reference shows. |
+| `nemotron-image` | none | ignored | ~30–42 s | Text to image only, for crowded scenes. Drawn at ~1.1 MP or less, then resized. |
+| `flux-1-dev` | one, as an init image | **honoured** | 84–99 s at 1344×2992 | Further references are not used. |
+| `ideogram-4` | none | ignored | ~30 s | **Not for tall canvases:** refuses aspects beyond about 1:1.5. Non-commercial licence. |
+
+Times are single measurements on this host, excluding queueing and, unless stated, matting
+and content checks. A cold model adds its load time.
+
+**The service cap applies on top of the model's.** A request carries at most
+`limits.max_reference_images` references (`/v1/health`, currently 8), even on a model that
+could take more. Exceeding either limit is a `400`, never a truncation.
+
+`flux-1-schnell`, `animagine-xl-3.1` and `sdxl-base-1.0` are registered but `unavailable` on
+this host (weights not installed). Video models are in §8b.
 
 ### `POST /v1/images` — create a job
 
@@ -190,7 +216,7 @@ is for.
 | `n` | int | no | 1–4, default 1. Each result is a separate artifact. |
 | `seed` | int | no | 0–2^53-1. Omitted → chosen randomly and reported. |
 | `steps`, `guidance` | number | no | Clamped to the model's safe range; effective values reported. |
-| `reference_images` | array | no | 0–4. Each: `b64` (raw base64, no `data:` prefix) **or** `upload_id`, plus `mime`, optional `weight` (0–1, default 0.7), optional `role` (free text describing the picture), optional `id` (short string, how a pack layer selects this one), optional `kind` — `subject` \| `scenery` \| `palette`, **default `subject`**. An unknown `kind` is a `400`: the value decides whether a subject-free layer may be conditioned at all, so a typo falling back to the default would quietly re-refuse the conditioning you asked for. |
+| `reference_images` | array | no | 0–8 (`limits.max_reference_images` on `/v1/health`), and no more than the model accepts (`max_reference_images` on `/v1/models`). Each: `b64` (raw base64, no `data:` prefix) **or** `upload_id`, plus `mime`, optional `weight` (0–1, default 0.7), optional `role` (free text describing the picture), optional `id` (short string, how a pack layer selects this one), optional `kind` — `subject` \| `scenery` \| `palette`, **default `subject`**. An unknown `kind` is a `400`: the value decides whether a subject-free layer may be conditioned at all, so a typo falling back to the default would quietly re-refuse the conditioning you asked for. |
 | `use_references` | bool | no | Whether the attached `reference_images` condition this request. **Boolean only on this path** — the list-of-ids form is `/v1/packs` only (§10.1), where references live on the pack and a layer must say which ones it sees. Here the references are attached to this request, so you send exactly the ones you want and a boolean says everything an id list would. An array is `400 invalid_request`. |
 | `alpha_constraints` | object | no | See §4. Only meaningful when `background` is `transparent`. |
 | `content_constraints` | object | no | See §4.3. `forbid_subject` (name one hero) and `forbid_prominent_subjects` are valid on **opaque** layers too — that is the background-plate case. Every other key is transparent-only and is `400 invalid_request` on an opaque request. |
@@ -561,6 +587,10 @@ sit far outside any diffusion training bucket, so generation happens at the aspe
 bucket nearest `WIS_BUCKET_PIXELS` and is then upscaled with Real-ESRGAN to the exact
 requested geometry. There is no centre-crop and no letterboxing.
 
+This applies to every diffusion model whatever its own maximum: at 1344×2992 they draw at
+992×2208, so `minimax-h3-image`'s higher native resolution is not used on that canvas. The
+exceptions draw smaller: `flux-2-dev` with references (~1 MP) and `nemotron-image`.
+
 **The default is 2 MP, raised from 1 MP on 2026-09-03.** Measured on a 1344×2992 plate with
 prompt and seed held fixed:
 
@@ -619,8 +649,9 @@ that happens the job `message` says so explicitly. Nothing here is an error.
 | Field | Ignored on | Why |
 |---|---|---|
 | `negative_prompt` | `flux-2-dev`, `flux-2-klein-9b`, `flux-2-klein-9b-comfy` | FLUX.2 is guidance-distilled; `Flux2Pipeline` takes no `negative_prompt`. Verified by byte-identical output across `true_cfg` 2.0 and 1.0 on three seeds. |
-| `true_cfg` | the same models | Only meaningful alongside a negative pass, which those pipelines do not have. |
-| `reference_images[].weight` | all FLUX.2 models | `Flux2Pipeline` has no `strength` parameter. A reference is **native conditioning at full weight** and there is no attenuation knob: `weight` is computed into a strength and then dropped. Do not tune it expecting a softer reference — withhold the reference instead (`use_references: false`). |
+| `negative_prompt` | `minimax-h3-image`, `qwen-image-2.1-turbo`, `nemotron-image`, `ideogram-4` | These sample without a negative pass. Put exclusions in `prompt` instead. The service's own negative conditioning is dropped with it. |
+| `true_cfg` | every model in the two rows above | Only meaningful alongside a negative pass, which those pipelines do not have. |
+| `reference_images[].weight` | every ready model that takes references, except `flux-1-dev` | Neither `Flux2Pipeline` nor the ComfyUI reference graphs have a `strength` parameter. A reference is **native conditioning at full weight** and there is no attenuation knob: `weight` is computed into a strength and then dropped. Do not tune it expecting a softer reference — withhold the reference instead (`use_references: false`). |
 
 The general rule: the call is filtered against the pipeline's actual signature, so a field
 the pipeline cannot take is dropped rather than crashing the job, and any drop that changes
@@ -813,16 +844,33 @@ never examined:
 }
 ```
 
-`reference_images` on this endpoint is a **`400 invalid_request`** naming `image` — *for the
+`reference_images` on this endpoint is a **`400 invalid_request`** naming `image` — *for a
 model that does not read it*. It is not reported-and-ignored like an unknown key: an unknown
 key changes nothing, whereas this one silently turns image-to-video into text-to-video at a
 video's worth of GPU per attempt.
 
 Omit `image` and the same endpoint is text-to-video. `prompt` is the only required field.
 
-### Two video models, and which fields each one reads
+### The video models
 
-Added 2026-09-26. MiniMax H3 ships as two checkpoints and this service now registers both.
+| `id` | Needs | Output | Notes |
+|---|---|---|---|
+| `minimax-h3-i2v` (default) | `prompt` | silent, 24 fps | 0.4 MP buckets. Details below. |
+| `minimax-h3-i2v-768p` | `prompt` | silent, 24 fps | Added 2026-12-17. Same fields as `minimax-h3-i2v`; buckets `768x1344`, `1344x768`, `1024x1024`; 8 steps. 212 s for 5 s at 1344x768. |
+| `minimax-h3-ref2v` | `prompt` | native audio, 24 fps | References. Details below. |
+| `minimax-h3-ref2v-turbo` | `prompt` | native audio, 24 fps | Added 2026-12-17. Same fields as `minimax-h3-ref2v`; 8 steps, 60 s against 102 s for 5 s at 480x864. Follows the prompted action less faithfully. |
+| `wan2.2-i2v-lightning` | `image` | silent, fixed 16 fps | Added 2026-12-17. Up to 161 frames (10 s), on a `4k+1` frame grid. Buckets `1280x704`, `704x1280`, `960x960`. 169 s for 5 s, 520 s for 10 s. |
+| `wan2.2-s2v` | `image`, one `reference_audio` | the driving audio, 16 fps | Its own section below. |
+| `infinitetalk` | `image`, one or two `reference_audio` | the driving audio, 25 fps | Up to 60 s. Two clips = two speakers; `speaker_layout` is `left_right` (default) or `right_left`, `speaker_mode` is `sequence` (default) or `together`. |
+| `wan-animate-2` | `image`, exactly one `reference_videos` | silent | Copies the video's movement onto the person in `image`. Up to 15 s. Optional `motion_prompt` describes the driving video. |
+| `viggle-remake-swap`, `viggle-remake-edit` | exactly one `reference_videos` (24 fps), 1–4 `reference_images` | 24 fps | 90–345 frames on a `17n+5` grid. Optional `pins`: one source frame number per picture. |
+
+`/v1/models` and `/v1/health` carry each one's `limits` and native buckets.
+
+### The two MiniMax H3 checkpoints, and which fields each one reads
+
+Added 2026-09-26. MiniMax H3 ships as two checkpoints and this service registers both (the `-768p` and
+`-turbo` ids are the same two checkpoints with a speed LoRA).
 They are separate ids rather than a flag, because they are a genuinely different capability
 and they cannot be resident at the same time — 19.5 GB each on a 24 GB card, so asking for
 one evicts the other.
@@ -830,18 +878,18 @@ one evicts the other.
 | | `minimax-h3-i2v` (fl2va) | `minimax-h3-ref2v` (ref2va) |
 |---|---|---|
 | **Default** | yes | no — ask for it by id |
-| Conditioning | `image` (first frame), `last_image` (last frame) | `reference_images` (≤ 9), `reference_audio` (≤ 3) |
-| Addressed from the prompt | no | **yes** — `<Picture 1>`…`<Picture 9>`, `<Audio 1>`…`<Audio 3>` |
+| Conditioning | `image` (first frame), `last_image` (last frame) | `reference_images` (≤ 9), `reference_videos` (≤ 3), `reference_audio` (≤ 3), and since 2026-12-17 `image` / `last_image` as anchored first / last frames |
+| Addressed from the prompt | no | **yes** — `<Picture 1>`…`<Picture 9>`, `<Video 1>`…`<Video 3>`, `<Audio 1>`…`<Audio 3>`. The anchored frames are not numbered. |
 | Audio in the output | **none.** Video-only latent, silent MP4 | **native stereo** — voice, effects and music, generated jointly |
 | `max_length_frames` | 293 | 362 (~15 s; the node's trained range) |
 | Native buckets | `480x864`, `864x480`, `640x640` | the same — see the VRAM note below |
 | Negative prompt | not applied | not applied |
 
-**Each model refuses the other's fields rather than ignoring them.** Sending
+**A model refuses a field it cannot use rather than ignoring it.** Sending
 `reference_images` to `minimax-h3-i2v` is the `400` above, now naming `minimax-h3-ref2v` as
-where that field actually lives. Sending `image` to `minimax-h3-ref2v` is also a `400`: that
-model has no first-frame slot at all, and accepting a starting frame it cannot wire anywhere
-is the same defect in the other direction.
+where that field actually lives. `image` on `minimax-h3-ref2v` was a `400` until 2026-12-17
+and is now accepted as an anchored first frame; on the `viggle-remake-*` models it is still a
+`400`, because they have no first-frame input.
 
 **References are refused when there are too many, never truncated.** The prompt addresses
 them positionally, so dropping the tail of a ten-image request would leave `<Picture 10>`
@@ -861,23 +909,24 @@ below). What was actually applied is reported in the finished job's `message` an
 **`minimax-h3-ref2v` at the official template's resolution will not finish on this card.**
 The template runs 1344x768 (0.98 MP). This is the same weight class that produced
 `VRAM grow failed` at 1.03 MP, *plus* reference tokens riding through every sampling step, so
-the 0.4 MP native buckets are the working sizes here — which is also what the operator's own
+the 0.4 MP native buckets are the working sizes for that model — which is also what the operator's own
 two ref2va workflows on this box are set to.
 
 | Field | Type | Req | Notes |
 |---|---|---|---|
 | `prompt` | string | **yes** | The only required field. Non-empty after trim. |
-| `image` | object | no | `{ b64, mime }`. Present → image-to-video; absent → text-to-video. **`minimax-h3-i2v` only.** |
-| `last_image` | object | no | `{ b64, mime }`. The CLOSING frame; the model fills in the motion between it and `image`. Requires `image`. **`minimax-h3-i2v` only.** |
-| `reference_images` | array | no | Up to **9** × `{ b64, mime }`. **`minimax-h3-ref2v` only.** Addressed from the prompt as `<Picture 1>`…, numbered in the order sent. |
-| `reference_audio` | array | no | Up to **3** × `{ b64, mime }`, WAV/MP3/FLAC/OGG/M4A sniffed by content. **`minimax-h3-ref2v` only.** Addressed as `<Audio 1>`…. |
-| `ref_image_size` | string | no | `match` (default; scale references to the output's pixel area) or `max` (2048 px short edge — stronger identity, several times slower). **`minimax-h3-ref2v` only.** |
-| `upscale` | string | no | **Experimental, off by default (added 2026-11-21).** `latent`: 2× H3 latent upscale before decoding. `refine`: the same plus a short second sampling pass. The clip is generated at `width`×`height` and delivered at twice it; the artifact's `width`/`height` report the delivered size and a ref2v soundtrack is kept. Measured at 480x864, 124 frames: 105 s plain, 250 s latent, 280 s refine. The job unloads the worker's own resident image model first, because the 2× decode needs the whole card. Both video models. |
+| `image` | object | no | `{ b64, mime }`. Present → image-to-video; absent → text-to-video. Required by `wan2.2-i2v-lightning`, `wan2.2-s2v`, `infinitetalk` and `wan-animate-2`; refused by `viggle-remake-*`. |
+| `last_image` | object | no | `{ b64, mime }`. The CLOSING frame; the model fills in the motion between it and `image`. Requires `image`, except on `minimax-h3-ref2v*`. **MiniMax H3 models.** |
+| `reference_images` | array | no | Up to **9** × `{ b64, mime }`. **`minimax-h3-ref2v*`**, and 1–4 on `viggle-remake-*`. On ref2v, addressed from the prompt as `<Picture 1>`…, numbered in the order sent. |
+| `reference_audio` | array | no | Up to **3** × `{ b64, mime }`, WAV/MP3/FLAC/OGG/M4A sniffed by content. **`minimax-h3-ref2v*`**, addressed as `<Audio 1>`…; the speech-driven models read it as the driving audio. |
+| `reference_videos` | array | no | Up to **3** × `{ b64, mime }` on `minimax-h3-ref2v*`, addressed as `<Video 1>`…; exactly one on `wan-animate-2` and `viggle-remake-*`. |
+| `ref_image_size` | string | no | `match` (default; scale references to the output's pixel area) or `max` (2048 px short edge — stronger identity, several times slower). **`minimax-h3-ref2v*`** only. |
+| `upscale` | string | no | **Experimental, off by default (added 2026-11-21).** `latent`: 2× H3 latent upscale before decoding. `refine`: the same plus a short second sampling pass. The clip is generated at `width`×`height` and delivered at twice it; the artifact's `width`/`height` report the delivered size and a ref2v soundtrack is kept. Measured at 480x864, 124 frames: 105 s plain, 250 s latent, 280 s refine. The job unloads the worker's own resident image model first, because the 2× decode needs the whole card. The MiniMax H3 models. |
 | `model` | string | no | Defaults to `minimax-h3-i2v`; read `/v1/health` for what is installed. |
-| `length` | int | no | **FRAMES, not seconds.** Default 124. Snapped UP to the model's stride `5 + 17k` (so 5, 22, 39, … 124, … 293). Above `max_length_frames` is a `400` quoting the limit in frames and seconds. |
+| `length` | int | no | **FRAMES, not seconds.** Default 124. On the MiniMax models, snapped UP to the stride `5 + 17k` (so 5, 22, 39, … 124, … 293). Above `max_length_frames` is a `400` quoting the limit in frames and seconds. |
 | `seconds` | number | no | An alternative to `length`, converted at `fps` and then snapped the same way. |
 | `fps` | number | no | Default 24.0. |
-| `width`, `height` | int | no | Multiples of 32, `w*h ≤ 2359296` — but see the ceiling below. **Ask for a native bucket: `480x864`, `864x480`, `640x640`.** |
+| `width`, `height` | int | no | Multiples of 32, `w*h ≤ 2359296` — but see the ceiling below. **Ask for one of the model's native buckets**; for the default model `480x864`, `864x480`, `640x640`. |
 | `negative_prompt` | string | no | **Accepted and not applied** — the model emits positive conditioning only. Says so in `service_notes`. |
 | `callback_url` | string | no | **Accepted and not delivered** for video jobs; the callback machinery is pack-level. Says so in `service_notes`, and that note disappears when it works. Poll instead. |
 | `seed`, `steps`, `guidance`, `priority`, `metadata`, `client_request_id` | | no | As on `/v1/images`. |
@@ -890,7 +939,8 @@ large.** `2359296` is the format ceiling; in practice this model generates at it
 buckets and a request above the largest of them usually dies part way through with
 `VRAM grow failed`. Measured 2026-09-06: `768x1344` — 1.03 MP, comfortably under the format
 ceiling — failed after minutes with `SamplerCustomAdvanced: VRAM grow failed: 385355776 bytes`,
-with `vram_free_mb: 390`. A 20.9 GB model on a 24 GB card, the sampler wanting 385 MB more
+with `vram_free_mb: 390`. That was `minimax-h3-i2v`; for that size use
+`minimax-h3-i2v-768p`, which lists it as a native bucket. A 20.9 GB model on a 24 GB card, the sampler wanting 385 MB more
 than existed.
 
 A request above the largest native bucket is **accepted with a `service_note` saying this**,
@@ -1085,7 +1135,7 @@ prompt assembly moved here, every such iteration would become a deploy on the GP
 | `model` | string | no | Applies to every layer; a layer may override it. |
 | `priority` | enum | no | Applies to every layer. |
 | `metadata` | object | no | ≤ 2 KB. Echoed, never interpreted. |
-| `reference_images` | array | no | 0–4, same entry shape as `POST /v1/images` (`b64` or `upload_id`, `mime`, `weight`, `role`). **Pack level, uploaded once** — not repeated per layer. |
+| `reference_images` | array | no | 0–8, same entry shape as `POST /v1/images` (`b64` or `upload_id`, `mime`, `weight`, `role`). **Pack level, uploaded once** — not repeated per layer. |
 
 A layer takes the same fields as `POST /v1/images`, with these differences:
 
