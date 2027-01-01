@@ -373,9 +373,19 @@ def claim_queue_slot(job_id: str) -> bool:
     conn = connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # A reservation (a GPU lease taken with reserve, 2027-01-01) holds the card for
+        # one key across several steps: that key's own GPU turns still get in, nobody
+        # else's. It is neither busy nor ahead for its own key.
+        mine = conn.execute(
+            "SELECT 1 FROM jobs r JOIN jobs me ON me.id=? WHERE r.status='running' "
+            "  AND json_extract(r.request_json, '$.reserve') = 1 AND r.key_id = me.key_id "
+            "LIMIT 1", (job_id,)).fetchone() is not None
         busy = conn.execute(
-            "SELECT COUNT(*) AS n FROM jobs WHERE status='running' AND id<>?",
-            (job_id,),
+            "SELECT COUNT(*) AS n FROM jobs j JOIN jobs me ON me.id=? "
+            "WHERE j.status='running' AND j.id<>me.id "
+            "  AND NOT (? AND json_extract(j.request_json, '$.reserve') = 1 "
+            "           AND j.key_id = me.key_id)",
+            (job_id, 1 if mine else 0),
         ).fetchone()["n"]
         if busy:
             conn.execute("COMMIT")
@@ -383,7 +393,7 @@ def claim_queue_slot(job_id: str) -> bool:
         # Strictly ahead in line: anything queued that outranks us, or the same
         # rank queued earlier. Without this an LLM call could jump a pack layer
         # that has been waiting.
-        ahead = conn.execute(
+        ahead = None if mine else conn.execute(
             "SELECT 1 FROM jobs q JOIN jobs me ON me.id=? "
             "WHERE q.status='queued' AND q.id<>me.id "
             "  AND (q.priority < me.priority "
@@ -410,4 +420,10 @@ def running_job_kinds() -> list[str]:
     """`kind` of every running job -- '' for an ordinary image job."""
     rows = connect().execute(
         "SELECT request_json FROM jobs WHERE status='running'").fetchall()
-    return [(jloads(r["request_json"], {}) or {}).get("kind") or "" for r in rows]
+    # A reservation is kind llm (the API grants it) but holds no LLM: it must not make
+    # the worker unload the models its own key's jobs are about to use.
+    out = []
+    for r in rows:
+        req = jloads(r["request_json"], {}) or {}
+        out.append("reserve" if req.get("reserve") else (req.get("kind") or ""))
+    return out

@@ -129,12 +129,36 @@ def claim_job():
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # A running reservation (2027-01-01): the card is held for one key across several
+        # steps, so only that key's queued jobs are taken, and the reservation itself does
+        # not count as the running job.
+        res = conn.execute(
+            "SELECT key_id FROM jobs WHERE status='running' "
+            "  AND json_extract(request_json, '$.reserve') = 1 LIMIT 1").fetchone()
         running = conn.execute(
-            "SELECT COUNT(*) AS n FROM jobs WHERE status='running'"
+            "SELECT COUNT(*) AS n FROM jobs WHERE status='running' "
+            "  AND COALESCE(json_extract(request_json, '$.reserve'), 0) <> 1"
         ).fetchone()["n"]
         if running >= cfg.MAX_CONCURRENT_JOBS:
             conn.execute("COMMIT")
             return None
+        if res is not None:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE status='queued' AND key_id=? "
+                "  AND COALESCE(json_extract(request_json, '$.kind'), '') <> 'llm' "
+                "ORDER BY priority ASC, created_at ASC LIMIT 1", (res["key_id"],)).fetchone()
+            if row is None:
+                conn.execute("COMMIT")
+                return None
+            now = now_epoch()
+            conn.execute(
+                "UPDATE jobs SET status='running', started_at=?, progress=1, "
+                "lease_until=? WHERE id=?",
+                (now, now + _job_budget(db.jloads(row["request_json"], {})), row["id"]),
+            )
+            conn.execute("COMMIT")
+            _last_model["id"] = row["model"]
+            return conn.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
 
         # `llm` jobs are claimed by the API, which owns the Ollama call; the
         # row exists so the work is ordered and visible in the same queue. The
@@ -229,8 +253,11 @@ def higher_priority_waiting(rank: int) -> bool:
     Strict inequality matters: two jobs of the same class never displace each
     other, so ordinary traffic keeps its plain FIFO behaviour.
     """
+    # A queued GPU lease never makes a running job stand down (a reservation queues at
+    # rank 0 but waits for the running job, 2027-01-01).
     row = db.connect().execute(
-        "SELECT 1 FROM jobs WHERE status='queued' AND priority < ? LIMIT 1", (rank,)
+        "SELECT 1 FROM jobs WHERE status='queued' AND priority < ? "
+        "  AND COALESCE(json_extract(request_json, '$.gpu_lease'), 0) <> 1 LIMIT 1", (rank,)
     ).fetchone()
     return row is not None
 

@@ -56,6 +56,8 @@ def _load() -> list[dict]:
                     "created_at": entry.get("created_at"),
                     # Per-key override of WIS_RATE_LIMIT_PER_HOUR; 0 = no hourly limit.
                     "rate_limit_per_hour": entry.get("rate_limit_per_hour"),
+                    # May hold the card across several steps (POST /v1/gpu/lease reserve).
+                    "can_reserve": entry.get("can_reserve") is True,
                 }
             )
         _cache["mtime"] = mtime
@@ -124,6 +126,7 @@ def authenticate(header: str | None) -> dict:
         "scheduling": matched["scheduling"],
         "min_priority_rank": SCHEDULING_MIN_RANK[matched["scheduling"]],
         "rate_limit_per_hour": matched.get("rate_limit_per_hour"),
+        "can_reserve": matched.get("can_reserve", False),
     }
 
 

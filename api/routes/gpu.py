@@ -49,11 +49,20 @@ async def take_lease(request: Request, key: dict = Depends(require_key)):
         raise WisError("invalid_request", "hold_seconds must be a number", field="hold_seconds")
     hold = max(30, min(MAX_HOLD_SECONDS, hold))
     label = str(body.get("label") or "external")[:60]
+    # reserve (2027-01-01, for Batiyao's person swap): hold the card across several steps.
+    # While it runs only this key's jobs and GPU turns get the card, and it queues ahead of
+    # normal work (it never stops a job already running). Only keys marked can_reserve.
+    reserve = body.get("reserve") is True
+    if reserve and not key.get("can_reserve"):
+        raise WisError("invalid_request", "this key cannot reserve the GPU", field="reserve")
     job_id = jobs.create(
         {"kind": "llm", "task": f"gpu_lease:{label}", "prompt": f"gpu lease ({label})",
          "width": 0, "height": 0, "n": 1, "priority": "normal", "priority_rank": 1,
-         "reference_images": [], "references_withheld": 0, "gpu_lease": True},
+         "reference_images": [], "references_withheld": 0, "gpu_lease": True,
+         "reserve": reserve},
         key, "gpu-lease", None)
+    if reserve:
+        db.connect().execute("UPDATE jobs SET priority=0 WHERE id=?", (job_id,))
     if not await _acquire_slot(job_id, request):
         db.connect().execute(
             "UPDATE jobs SET status='failed', progress=100, finished_at=?, message=? "
